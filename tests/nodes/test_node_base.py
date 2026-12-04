@@ -8,6 +8,7 @@ from openinference.semconv.trace import OpenInferenceSpanKindValues
 from grafi.common.events.topic_events.consume_from_topic_event import (
     ConsumeFromTopicEvent,
 )
+from grafi.common.exceptions import NodeExecutionError
 from grafi.common.models.invoke_context import InvokeContext
 from grafi.common.models.message import Message
 from grafi.common.models.message import Messages
@@ -639,6 +640,13 @@ class TestNodeBaseBuilder:
         assert len(routes) == 2
         assert routes[0].topic is topic1
         assert routes[1].topic is topic2
+
+    def test_builder_publish_to_refuses_what_is_not_a_topic(
+        self, builder: NodeBaseBuilder
+    ):
+        """A topic's name is not one: said here, as subscribe() says it."""
+        with pytest.raises(NodeExecutionError, match="Expected a Topic"):
+            builder.publish_to("agent_output_topic")  # type: ignore[arg-type]
 
     # Test Builder Chaining
     def test_builder_method_chaining(self, mock_tool: MockTool, mock_topic: MockTopic):

@@ -402,7 +402,14 @@ async def main():
 assistant = asyncio.run(main())
 ```
 
-Runnig this code with
+A server needing a secret takes it from an environment variable, in a header
+rather than in its URL, as `headers={"Authorization": "Bearer ${STOCK_MCP_TOKEN}"}`:
+the tool expands `${VAR}` when it connects, and a manifest saves the reference,
+never the value (see [Manifests](../user-guide/manifests.md#secrets)). An MCP
+configuration chooses what runs and what receives your secrets: take one only
+from code, or a manifest, that you trust.
+
+Running this code with
 
 <div class="bash"><pre>
 <code><span style="color:#FF4689">python</span> main.py</code></pre></div>

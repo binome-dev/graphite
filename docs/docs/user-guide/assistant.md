@@ -125,6 +125,8 @@ async def invoke(self, input_data, is_sequential=False, *, stream=False):
 
 **Returns**: Async generator yielding `ConsumeFromTopicEvent` objects, and, with `stream=True`, `Delta` objects between them. The return type follows `stream`: without it, only output events.
 
+Read the stream to its end: a turn enters its conversation's history, as an `AssistantRespondEvent`, when the stream ends. A caller that returns at the first output closes the stream before that, and an LLM does not see that turn in the conversation's later ones.
+
 ```python
 from grafi.runtime import Delta
 

@@ -248,6 +248,83 @@ def _checks_own(annotation: Any) -> bool:
     return bool(values) and all(_checks_own(arg) for arg in values)
 
 
+def _own_init_models(cls: Type[BaseModel]) -> Tuple[str, ...]:
+    """The names of the pydantic models with an ``__init__`` of their own that
+    the class's saved fields hold, however they hold them (a list, a
+    dataclass, an alias, a component...), as the class validates them.
+    Pydantic validates such a model by calling its ``__init__``, without the
+    load's context, so without a manifest's rules.
+
+    A class whose schema is not built yet is being validated within another,
+    with the copy of its schema that the other's holds, which the other's
+    check walked: none, then, for its own."""
+    # Its own schema, not a base class's, read while it has none of its own.
+    if not isinstance(cls.__dict__.get("__pydantic_core_schema__"), dict):
+        return ()
+    return _held_own_init_models(cls)
+
+
+@functools.cache
+def _held_own_init_models(cls: Type[BaseModel]) -> Tuple[str, ...]:
+    root = cls.__pydantic_core_schema__
+    # A model held twice, or recursive, is defined once, in a definitions
+    # schema enclosing where it is held, and referred to there: only those
+    # references reached count. The walk meets an enclosing one first.
+    definitions: Dict[str, Any] = {}
+    found: Set[str] = set()
+    seen: Set[int] = set()
+    pending: List[Any] = [root]
+    while pending:  # What a saved field's data reaches, as pydantic validates it.
+        schema = pending.pop()
+        if not isinstance(schema, (dict, list, tuple)) or id(schema) in seen:
+            continue
+        seen.add(id(schema))
+        if not isinstance(schema, dict):
+            pending += schema
+            continue
+        kind = schema.get("type")
+        if kind == "definitions":
+            definitions.update((d["ref"], d) for d in schema["definitions"])
+            pending.append(schema["schema"])
+            continue
+        if kind == "definition-ref":
+            pending.append(definitions[schema["schema_ref"]])
+            continue
+        model = schema.get("cls") if kind == "model" else None
+        if model is not None and issubclass(model, Component):
+            # A component, this one or one it holds, as validated here: its
+            # saved fields, and its extra keys; never those a manifest omits.
+            fields = schema.get("schema")
+            while isinstance(fields, dict) and fields["type"] != "model-fields":
+                fields = fields.get("schema")
+            if isinstance(fields, dict):
+                saved = fields["fields"].keys() - _unsaved(model)
+                pending += [fields["fields"][name] for name in saved]
+                pending += [
+                    fields.get("extras_schema"),
+                    fields.get("extras_keys_schema"),
+                ]
+                continue
+        elif model is not None and schema.get("custom_init"):
+            found.add(model.__name__)
+        # What data validates into: not what a model serializes as, nor a
+        # value (a default, metadata). Only a schema's own keys are skipped,
+        # not a field, key or tag so named.
+        pending += [
+            value
+            for key, value in schema.items()
+            if not (isinstance(kind, str) and key in _NOT_VALIDATED)
+        ]
+    return tuple(sorted(found))
+
+
+# The keys of a core schema holding no schema that data is validated with:
+# what it serializes as, and values.
+_NOT_VALIDATED = frozenset(
+    {"serialization", "computed_fields", "return_schema", "default", "metadata"}
+)
+
+
 def _refuse_held_secrets(cls: Type[BaseModel], data: Mapping[str, Any]) -> None:
     """Raise :class:`ManifestError` for a secret a component's ``data`` holds
     as a value, outside its secret fields and the fields checking their own."""
@@ -701,6 +778,14 @@ class Component(BaseModel):
                 f"{cls.__name__} has an __init__ of its own, so it cannot be "
                 "loaded from a manifest: set it up in model_post_init()."
             )
+        if held := _own_init_models(cls):
+            raise ManifestError(
+                f"{cls.__name__} holds {', '.join(held)}, with an __init__ of "
+                "its own, which pydantic would call without a manifest's "
+                "rules, so it cannot be loaded from a manifest: hold such a "
+                "model in a field left out of manifests, Field(default=None, "
+                "exclude=True), given again once loaded."
+            )
         for name in sorted(_unsaved(cls)):
             if data.keys() & _keys_of(name, cls.model_fields[name]):
                 raise ManifestError(
@@ -857,6 +942,15 @@ class Component(BaseModel):
                 f"{kind_of(target)!r}."
             )
         return dict(spec), target
+
+
+if Component.__pydantic_custom_init__:  # pragma: no cover - a pydantic change
+    # Validation would call Component.__init__, and drop the context a
+    # manifest's policy is in: its limits on imports and variables.
+    raise ImportError(
+        "This pydantic does not validate a model with __pydantic_base_init__ "
+        "without calling its __init__, which grafi's manifests rely on."
+    )
 
 
 def _read_json(source: Union[str, bytes, "os.PathLike[str]"]) -> Any:

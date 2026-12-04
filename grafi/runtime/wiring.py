@@ -1,5 +1,5 @@
 """What a workflow wires to each of its nodes: the functions an LLM node is
-offered, and the calls a function-call node answers besides its own.
+offered, and the calls a function-call node answers.
 
 A run works it out from its workflow's nodes as it starts, and binds each
 node's wiring to the node's steps. There, only the node's tool, or a copy of
@@ -31,10 +31,14 @@ class Wiring:
     tool_id: Optional[str] = None
     # An LLM node's: the functions of the function-call nodes reading its calls.
     functions: Tuple[FunctionSpec, ...] = ()
+    # A function-call node's, for each topic carrying calls it reads: those of
+    # its functions it answers there, which are all but those another node
+    # reading the topic answers, so that one node answers a call there.
+    answers: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
     # A function-call node's, for each topic where it answers unknown calls:
-    # the functions offered to the LLMs calling there. It answers a call there
+    # the functions known to the LLMs calling there. It answers a call there
     # naming any other with an error.
-    offered: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
+    known: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
 
 
 _wiring: ContextVar[Wiring] = ContextVar("grafi_wiring", default=Wiring())

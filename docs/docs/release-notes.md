@@ -39,7 +39,13 @@ saying what to change.
 7. Sync functions run in worker threads, concurrently: make them thread-safe,
    and async if they use the event loop.
 8. A function's parameter for the request's context is typed `InvokeContext`;
-   one only named `ctx` or `context` is now offered to the LLM.
+   one only named `ctx` or `context` is now offered to the LLM. A function
+   given to a function-call tool is passed the tool only when its first
+   parameter is named `self` (0.0.36 passed it first, whatever the name): one
+   requiring a parameter nothing passes, such as a leading `_` or `cls`, is
+   refused when the tool is made. The LLM passes only the arguments it is
+   offered: a call setting any other, such as a hidden `_internal`, is
+   answered with an error.
 9. Declare secrets with `env_secret("VAR")`, typed `Optional[str]`, also
    where a subclass declares its `api_key` again. Declare an assistant's build parameters
    `exclude=True`, and any field left out of manifests with a default. Give
@@ -56,7 +62,8 @@ saying what to change.
     party you would not give your keys to: data chooses the endpoints that
     receive them.
 12. Give a node's command with `@use_command` on its tool's class, not
-    `node.command = ...`.
+    `node.command = ...`. A node class of yours reads `self.command`, which
+    creates the command on first use, not `self._command`.
 13. A function-call tool deriving specs from its fields overrides
     `derived_specs()`, merging `super().derived_specs()`; one calling
     functions elsewhere overrides `call_function()`, which is called for each
@@ -75,6 +82,10 @@ saying what to change.
     `model_copy()`, is offered them too), and an LLM handing its call to
     another passes them on,
     `inner.model_copy(update={"function_specs": self.get_function_specs()})`.
+    A provider of yours reads them, and `should_stream()`, in the step's own
+    task or a thread it starts with `asyncio.to_thread`, which carry the
+    step; a thread started with `loop.run_in_executor` does not, and is
+    offered none: read them first, and pass them to it.
 14. Route with the publishing node, `publish_to(topic, when=predicate)` on
     every node publishing to that topic, not with a topic's condition:
     `Topic(condition=...)`, `OutputTopic(condition=...)` and
@@ -96,8 +107,9 @@ saying what to change.
     warning says so), reads the events its `to_dict()` stored in a
     `model_validator(mode="before")` (see
     [Events](user-guide/events/events.md#custom-event-types)).
-17. Upgrade every process reading an event store before any writes version 2
-    events.
+17. Stop every 0.0.36 process reading an event store before one writes
+    version 2 events: 0.0.36 skips them, logging an error, so a rolling
+    deploy, or a rollback, loses those turns from its conversations.
 18. Load manifests saved by 0.0.35 or 0.0.36 with
     `from_manifest(..., legacy_classes=...)` (build older ones in code);
     remove an LLM's saved `"is_streaming": false` for it to stream, and
@@ -205,10 +217,28 @@ Tools return their output, run plain functions, and answer every tool call:
   `grafi.tools.results.as_messages` converts values.
 - A function-call tool answers each call it is given with exactly one
   `role="tool"` message, its content text: a string as it is, anything else as
-  JSON. Calls run concurrently. Arguments are validated and coerced against
-  the function's signature, and a parameter typed `InvokeContext` is passed
-  the request's context; parameters named `ctx` or `context` are no longer
-  hidden from the LLM. `ParameterSchema.type` is declared: a JSON Schema
+  JSON, compact (`{"a":1}`), as a `FunctionTool`'s now is (it was
+  `{"a": 1}`).
+  Calls run concurrently. The LLM passes a function the arguments its spec
+  offers, validated and coerced as the function types them; any other, such
+  as a parameter hidden from it (`_internal`, `cls`), is refused with a
+  `ValidationError`, which shows only what the LLM sent (0.0.36 passed
+  whatever the LLM named). The tool passes the rest: the request's context
+  to a parameter typed `InvokeContext`, and itself to a first parameter
+  named `self`; `InvokeContext` may be `Optional`, `Annotated` or a subclass
+  (the parameter is passed the request's context as it is).
+  A function the tool could not call this way is refused when the tool is made
+  (`TypeError`, saying why): one requiring any other parameter, one whose
+  spec offers a parameter it does not take by keyword (a positional-only
+  one) or that the tool passes, an override taking other parameters than the
+  method it overrides, unless it is decorated too, and one with a pydantic
+  `Field(...)` as a parameter's default (constrain it in the annotation,
+  `Annotated[int, Field(gt=0)]`); `@llm_function` on a static or class
+  method is refused. An override taking `**kwargs` is passed in them the
+  request's context for each parameter of its method typed `InvokeContext`,
+  so it passes it on. Parameters named `ctx` or `context` are no longer
+  hidden from the LLM. An error answered is cut at 2,000 characters.
+  `ParameterSchema.type` is declared: a JSON Schema
   type, a list of them, or `None`, left out of the schema (one using `anyOf`
   has none).
 - A failed call (an unknown function, malformed or invalid arguments, an
@@ -219,10 +249,22 @@ Tools return their output, run plain functions, and answer every tool call:
   `FunctionCallException` instead.
 - In a workflow, a function-call node passes its tool the unanswered calls to
   its functions; on each topic carrying calls, the first function-call node
-  reading it (preferring one with `on_error="return"`) also answers the calls there
-  naming a function no LLM calling there was offered.
+  reading it (preferring one the topic alone sets running, then one with
+  `on_error="return"`) also answers the calls there naming a function no LLM
+  calling there was offered. A function that
+  several function-call nodes reading a topic have is answered there by the
+  first of them that the topic alone sets running, and by no other, and its
+  spec is the one offered (0.0.36 ran it in each); a `UserWarning` names them
+  as the workflow is built. Nodes waiting for other topics too, which may
+  never run for a call, hide no other's function.
   `FunctionCallCommand` passes every call not yet answered, not only a
   message's first.
+- Not changed: the calls of one reply that different nodes answer are
+  answered node by node, and the LLM is asked again as each node's results
+  come, with an empty result for a call another node has not answered yet (a
+  warning is logged). Give the functions an LLM may call together to one
+  function-call tool, or ask the provider for one call per reply (OpenAI's
+  `chat_params={"parallel_tool_calls": False}`).
 - A subclass registers the `@llm_function` methods of its base classes, and an
   override, decorated or not, is the one called. `.function(...)` on a
   subclass's builder keeps the class's own methods, and replaces a function of
@@ -248,12 +290,27 @@ Tools return their output, run plain functions, and answer every tool call:
   made with what they offer. Both MCP tools connect per call (`grafi.tools.mcp_config.connect`),
   so calls hold no state in common (calls made at once to a stdio server each
   start its process, with no cap); a connection failing to close is logged,
-  and fails no call answered.
+  and fails no call answered. An error's message may show what a connection
+  was made with, as an HTTP error's shows its URL: where the configuration
+  refers to variables (`${VAR}`), an error raised connecting or calling is
+  raised as `grafi.tools.mcp_config.MCPError` (one closing is logged as
+  one), which reaches the LLM, the events, grafi's log and its spans in its
+  place: code catching `ToolError` or `McpError` must catch `MCPError`, and
+  finds the error as it was in its `__context__`. A server's own error, a
+  tool's or the protocol's, keeps its message, a value it connected with (of
+  8 characters or more) shown as `${VAR}` and a URL in it cut to its host,
+  or to the `${VAR}` holding its start, such as a base URL;
+  any other keeps its kind alone, such as `HTTPStatusError (HTTP 401)`. Give
+  a server its secret in a header rather than its URL, which HTTP clients
+  log, and fastmcp's own spans record with an error, where a tracer records
+  them. Saving a configuration given without `mcpServers`, as fastmcp also
+  takes it, checks its servers' secrets too.
 - A tool class's command, set with `@use_command`, is inherited by its
   subclasses; `TOOL_COMMAND_REGISTRY` is gone.
 
 `has_text_response` is true only for a final answer: text with no tool call.
-Text that came with tool calls was also routed to the output.
+Text that came with tool calls was also routed to the output. `has_tool_call`
+and `has_no_tool_call` take an empty `tool_calls` list as no call.
 
 ### Manifests
 
@@ -332,7 +389,12 @@ Components are saved as data with pydantic, in manifests (see
 - `from_manifest` is the one path that checks data: every component in it
   names its class, holds only what saving writes, gives no secret as a value,
   and reads only each secret field's own variable, or one named with
-  `allow_env=[...]`, for `{"env": "VAR"}` and MCP's `${VAR}` alike.
+  `allow_env=[...]`, for `{"env": "VAR"}` and MCP's `${VAR}` alike. A
+  component with an `__init__` of its own, or holding in a saved field a
+  pydantic model with one (in a list, a dataclass...), is not loaded this
+  way: pydantic would call it without these rules. Hold such a model in a
+  field left out of manifests, `Field(default=None, exclude=True)`. A
+  component within another is checked as the other validates it.
   `allow_env` is a list of names: a string, or a mapping such as
   `os.environ`, raises `TypeError`. `model_validate` and the constructors
   trust what they are given, as code: `OpenAITool.model_validate({"api_key":
@@ -442,7 +504,14 @@ Events are saved as their JSON form, flat (see
   saved as its own class.
 - `InvokeContext.kwargs` must hold JSON values, checked when it is made: a
   datetime is saved as ISO text, and read back as that text. `Message.tools`
-  is a list.
+  is a list. A message whose `content` is a pydantic model is stored with
+  the model's fields, and read back as a dict (it was stored as `{}`); one
+  holding what JSON cannot is refused, as any event is.
+- A failure's text and details -- a `GrafiError`'s `str()`, a failed event's
+  `error` and `error_details`, a span's exception and `error.details` -- show
+  the request's ids, not its `kwargs` (0.0.36 printed them in every error).
+  The events hold them, in their `invoke_context`, and so do a span's input
+  and output, unless those are hidden.
 - `EventStorePostgres` writes rows with `event_version` `"2"`, and reads rows
   of either version, in `get_topic_events` too. `record_events` encodes the
   whole batch first, so an event it cannot encode writes nothing, and it
@@ -535,7 +604,10 @@ starting together do not race. It uses only the asyncpg driver; install it
 with `pip install 'grafi[postgres]'`. psycopg2 is no longer needed, and the
 sync `engine` attribute is gone (`async_engine` remains). A failure to reach
 the database or create the table, from `initialize()` or the first use, is an
-`EventPersistenceError`. `pool_timeout` now applies to the connection pool.
+`EventPersistenceError`. `pool_timeout` now applies to the connection pool. A
+`db_url` that is not a URL raises `ValueError`, without quoting it, and
+`get_agent_events(..., event_types=...)` also takes a custom event's type, as
+its text.
 
 Tracing is set up with a single call: `setup_tracing(project_name=...)`. It
 follows OpenTelemetry's standard environment (`OTEL_EXPORTER_OTLP_ENDPOINT`,
@@ -575,7 +647,9 @@ A node routes what it publishes; a topic is a queue, and never drops an event:
 - A node declares where its output goes with
   `Node.builder().publish_to(topic, when=predicate)`, each a route of its
   `publisher_router`; with no `when`, the route is always taken. A node is
-  saved with its routes, a `when` by reference to its function.
+  saved with its routes, a `when` by reference to its function. Given what is
+  not a topic, such as a topic's name, `publish_to` raises
+  `NodeExecutionError`, as `subscribe` does.
 - A topic's `condition` is gone: `Topic(condition=...)` and
   `OutputTopic(condition=...)` raise `ValidationError` naming the route that
   holds one now, and `TopicBuilder.condition()` raises for grafi's topics

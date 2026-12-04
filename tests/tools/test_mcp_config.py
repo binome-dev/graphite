@@ -3,6 +3,7 @@ its secrets as references to environment variables, never as values, and
 expanded when connecting."""
 
 import copy
+import json
 from typing import Any
 from typing import Dict
 from typing import Optional
@@ -10,6 +11,7 @@ from typing import Optional
 import pytest
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import ValidationError
 from pydantic_core import PydanticSerializationError
 
 from grafi.common.manifest import Component
@@ -18,6 +20,7 @@ from grafi.common.models.message import Message
 from grafi.tools.function_calls.impl.mcp_tool import MCPTool
 from grafi.tools.functions.impl.mcp_function_tool import MCPFunctionTool
 from grafi.tools.mcp_config import MCPConfig
+from grafi.tools.mcp_config import MCPError
 from grafi.tools.mcp_config import check_mcp_secrets
 from grafi.tools.mcp_config import with_env
 
@@ -505,3 +508,364 @@ async def test_no_given_specs_is_none_alike() -> None:
             function_specs=None,
         )
     assert tool.function_specs == []
+
+
+class _Response:
+    status_code = 401
+
+
+class _HTTPError(Exception):
+    """An error showing the URL it was for, as httpx's do."""
+
+    response = _Response()
+
+
+async def _call_failing_with(tool: MCPTool, error: BaseException) -> None:
+    from unittest.mock import patch
+
+    with patch("fastmcp.Client") as client_class:
+        client = client_class.return_value.__aenter__.return_value
+        client.call_tool.side_effect = error
+        client_class.return_value.__aexit__.return_value = None
+        await tool.call_function(None, "search", {})  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "url, sent",
+    [
+        ("https://example.com/mcp?api_key=${MCP_KEY}", "api_key=a%2Bb==/7777"),
+        ("https://user:${MCP_KEY}@example.com/mcp", "user:a+b%3D%3D%2F7777@"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_an_error_of_a_connection_made_with_secrets_keeps_its_kind_alone(
+    monkeypatch: pytest.MonkeyPatch, url: str, sent: str
+) -> None:
+    """An HTTP error shows its URL, as the client spells it, which would reach
+    the LLM as the call's answer, and the events, the log and the trace."""
+    monkeypatch.setenv("MCP_KEY", "a+b==/7777")
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+    error = RuntimeError(f"Client failed to connect: 401 for {sent}")
+    error.__cause__ = _HTTPError(f"Client error '401 Unauthorized' for url '{sent}'")
+
+    with pytest.raises(MCPError) as raised:
+        await _call_failing_with(tool, error)
+
+    assert str(raised.value).startswith(
+        "RuntimeError, from _HTTPError (HTTP 401). Its message is withheld"
+    )
+    assert "${MCP_KEY}" in str(raised.value)
+    # Nor do the errors it came from, as they are recorded with it.
+    from grafi.common.exceptions.serialization import error_to_dict
+
+    assert "7777" not in json.dumps(error_to_dict(raised.value))
+    assert raised.value.__context__ is error  # Where to find what it was.
+
+
+@pytest.mark.asyncio
+async def test_a_servers_own_error_keeps_its_message_without_a_connected_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a server says of a call is the LLM's to act on; a secret it
+    echoes is shown as its variable, a short value, no secret, left."""
+    from fastmcp.exceptions import ToolError
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    monkeypatch.setenv("MCP_DEBUG", "1")
+    connection = {
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer ${MCP_KEY}", "X-Debug": "${MCP_DEBUG}"},
+    }
+    tool = MCPTool(mcp_config={"mcpServers": {"s": connection}})
+
+    # A client of several servers words a server's HTTP error as a tool's;
+    # a secret in its URL may hold a quote, so a URL runs to the next space.
+    said = (
+        "1 argument missing; sent Bearer key-12345678 to "
+        "'https://user:p'ss@example.com/mcp?key=k'1' (see https://example.com )"
+    )
+    with pytest.raises(MCPError) as raised:
+        await _call_failing_with(tool, ToolError(said))
+
+    assert str(raised.value) == (
+        "1 argument missing; sent Bearer ${MCP_KEY} to "
+        "'https://example.com/... (see https://example.com )"
+    )
+
+
+@pytest.mark.asyncio
+async def test_an_error_of_a_connection_made_with_no_variable_is_raised_as_it_is() -> (
+    None
+):
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": "https://example.com"}}})
+    error = _HTTPError("Client error '401 Unauthorized' for url 'https://example.com'")
+
+    with pytest.raises(_HTTPError) as raised:
+        await _call_failing_with(tool, error)
+
+    assert raised.value is error
+
+
+@pytest.mark.asyncio
+async def test_a_connection_failing_to_open_keeps_its_kind_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    url = "https://example.com/mcp?api_key=${MCP_KEY}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+    failures = ExceptionGroup(
+        "unhandled errors in a TaskGroup",
+        [_HTTPError("401 for https://example.com/mcp?api_key=key-12345678")],
+    )
+    with patch("fastmcp.Client") as client_class:
+        client_class.return_value.__aenter__.side_effect = failures
+        with pytest.raises(MCPError) as raised:
+            await tool.call_function(None, "search", {})  # type: ignore[arg-type]
+
+    assert str(raised.value).startswith(
+        "ExceptionGroup, from _HTTPError (HTTP 401). Its message is withheld"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_tool_not_found_is_said_though_its_servers_take_secrets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What grafi checks of a listing is checked once the connection is left,
+    where an error is not withheld."""
+    from unittest.mock import patch
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    connection = {
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer ${MCP_KEY}"},
+    }
+    with patch("fastmcp.Client") as client_class:
+        client = client_class.return_value.__aenter__.return_value
+        client.list_tools.return_value = []
+        client_class.return_value.__aexit__.return_value = None
+        with pytest.raises(ValueError, match="Tool 'serach' not found"):
+            await (
+                MCPFunctionTool.builder()
+                .connections({"s": connection})  # type: ignore[dict-item]
+                .function_name("serach")
+                .build()
+            )
+
+
+@pytest.mark.asyncio
+async def test_a_protocol_error_is_a_servers_own_and_an_invalid_one_names_its_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp import McpError
+    from mcp.types import ErrorData
+    from pydantic import TypeAdapter
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    url = "https://example.com/mcp?api_key=${MCP_KEY}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+
+    with pytest.raises(MCPError, match="^Unknown prompt: p$"):
+        await _call_failing_with(
+            tool, McpError(ErrorData(code=-32602, message="Unknown prompt: p"))
+        )
+
+    with pytest.raises(ValidationError) as invalid:  # It would show its input.
+        TypeAdapter(Dict[str, int]).validate_python({"port": "key-12345678"})
+    with pytest.raises(MCPError) as raised:
+        await _call_failing_with(tool, invalid.value)
+    assert str(raised.value).startswith("ValidationError (port: int_parsing).")
+
+
+@pytest.mark.asyncio
+async def test_a_connection_failing_to_close_logs_no_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import patch
+
+    from loguru import logger
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    url = "https://example.com/mcp?api_key=${MCP_KEY}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+    lines: list = []
+    sink = logger.add(lines.append, level="WARNING")
+    try:
+        with patch("fastmcp.Client") as client_class:
+            client = client_class.return_value.__aenter__.return_value
+            client.call_tool.return_value.content = []
+            client_class.return_value.__aexit__.side_effect = _HTTPError(
+                "DELETE https://example.com/mcp?api_key=key-12345678 failed"
+            )
+            await tool.call_function(None, "search", {})  # type: ignore[arg-type]
+    finally:
+        logger.remove(sink)
+
+    [line] = lines
+    assert "close failed: MCPError(" in line and "_HTTPError (HTTP 401)" in line
+    assert "key-12345678" not in line
+
+
+def test_a_secret_of_a_server_given_without_mcp_servers_is_refused() -> None:
+    """fastmcp also takes the servers as the configuration itself."""
+    config = {
+        "s": {"url": "https://example.com/mcp", "headers": {"Authorization": "x"}}
+    }
+    with pytest.raises(ManifestError, match="The MCP server 's' has 'Authorization'"):
+        check_mcp_secrets(config)
+
+
+def _server_said(tool: MCPTool, text: str) -> Any:
+    from fastmcp.exceptions import ToolError
+
+    return _call_failing_with(tool, ToolError(text))
+
+
+@pytest.mark.asyncio
+async def test_a_value_is_shown_as_its_variable_before_a_url_is_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A URL runs to the next space, and a value may hold one."""
+    monkeypatch.setenv("MCP_KEY", "abcd efgh1234")
+    url = "https://example.com/mcp?k=${MCP_KEY}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+
+    with pytest.raises(MCPError) as raised:
+        await _server_said(tool, "GET https://example.com/mcp?k=abcd efgh1234 failed")
+
+    assert str(raised.value) == "GET https://example.com/... failed"
+
+
+@pytest.mark.asyncio
+async def test_a_value_holding_another_is_shown_whole_as_its_variable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SHORT", "key-1234")
+    monkeypatch.setenv("LONG", "key-1234-more1234")
+    connection = {
+        "url": "https://example.com/mcp",
+        "headers": {"X-A": "${SHORT}", "Authorization": "Bearer ${LONG}"},
+    }
+    tool = MCPTool(mcp_config={"mcpServers": {"s": connection}})
+
+    with pytest.raises(MCPError) as raised:
+        await _server_said(tool, "sent key-1234-more1234 and key-1234")
+
+    assert str(raised.value) == "sent ${LONG} and ${SHORT}"
+
+
+@pytest.mark.asyncio
+async def test_the_value_shown_as_its_variable_is_the_one_connected_with(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tool keeps the key it was made with, though its variable changes."""
+    monkeypatch.setenv("MCP_KEY", "made-with-12345678")
+    connection = {
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer ${MCP_KEY}"},
+    }
+    tool = MCPTool(mcp_config={"mcpServers": {"s": connection}})
+    monkeypatch.setenv("MCP_KEY", "rotated-since-87654321")
+
+    with pytest.raises(MCPError) as raised:
+        await _server_said(tool, "Bearer made-with-12345678 refused")
+
+    assert str(raised.value) == "Bearer ${MCP_KEY} refused"
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_error_logged_with_its_variables_shows_no_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Loguru's default sink prints the values a traceback's lines name: the
+    line raising an MCPError names nothing but it."""
+    from loguru import logger
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    url = "https://example.com/mcp?api_key=${MCP_KEY}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+    lines: list = []
+    sink = logger.add(lines.append, diagnose=True, backtrace=True)
+    try:
+        try:
+            await _call_failing_with(
+                tool, _HTTPError("401 for https://example.com/mcp?api_key=key-12345678")
+            )
+        except MCPError:
+            logger.exception("The call failed")
+    finally:
+        logger.remove(sink)
+
+    [line] = lines
+    assert "MCPError" in line
+    assert "key-12345678" not in line
+
+
+@pytest.mark.asyncio
+async def test_a_cancellation_while_closing_is_raised(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Closing logs a failure, and never swallows a cancellation."""
+    import asyncio
+    from unittest.mock import patch
+
+    monkeypatch.setenv("MCP_KEY", "key-12345678")
+    url = "https://example.com/mcp?api_key=${MCP_KEY}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+    with patch("fastmcp.Client") as client_class:
+        client = client_class.return_value.__aenter__.return_value
+        client.call_tool.return_value.content = []
+        client_class.return_value.__aexit__.side_effect = asyncio.CancelledError()
+        with pytest.raises(asyncio.CancelledError):
+            await tool.call_function(None, "search", {})  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_a_url_started_by_a_variable_is_cut_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server's base URL in a variable is shown as it, and what follows it,
+    such as a short key, is cut as a URL's path and query are."""
+    monkeypatch.setenv("BASE", "https://mcp.example.com")
+    monkeypatch.setenv("K", "pw12345")  # Too short to be shown as itself.
+    url = "${BASE}/mcp?api_key=${K}"
+    tool = MCPTool(mcp_config={"mcpServers": {"s": {"url": url}}})
+
+    with pytest.raises(MCPError) as raised:
+        await _server_said(
+            tool, "500 for url 'https://mcp.example.com/mcp?api_key=pw12345' sent"
+        )
+
+    assert str(raised.value) == "500 for url '${BASE}/... sent"
+
+
+@pytest.mark.asyncio
+async def test_a_variable_not_set_is_said_without_the_values_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its error's lines, as a logger prints them with their values, name
+    only what it says."""
+    from loguru import logger
+
+    monkeypatch.setenv("K1", "sk-DUMMY-12345678")
+    monkeypatch.delenv("TENANT", raising=False)
+    connection = {
+        "url": "https://example.com/mcp",
+        "headers": {"Authorization": "Bearer ${K1}", "X-Tenant": "${TENANT}"},
+    }
+    tool = MCPTool(mcp_config={"mcpServers": {"s": connection}})
+    lines: list = []
+    sink = logger.add(lines.append, diagnose=True, backtrace=True)
+    try:
+        try:
+            await tool.call_function(None, "search", {})  # type: ignore[arg-type]
+        except ValueError:
+            logger.exception("The call failed")
+    finally:
+        logger.remove(sink)
+
+    [line] = lines
+    assert "TENANT is referred to, but not set" in line
+    assert "sk-DUMMY-12345678" not in line

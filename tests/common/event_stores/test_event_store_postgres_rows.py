@@ -14,6 +14,7 @@ from sqlalchemy.dialects import postgresql
 from grafi.common.event_stores.event_store_postgres import EventModel
 from grafi.common.event_stores.event_store_postgres import EventStorePostgres
 from grafi.common.events.event import Event
+from grafi.common.events.event import EventType
 from grafi.common.events.event_codec import default_event_codec
 from grafi.common.events.topic_events.publish_to_topic_event import PublishToTopicEvent
 from grafi.common.exceptions import EventPersistenceError
@@ -190,6 +191,17 @@ async def test_topic_events_match_rows_of_either_version() -> None:
 async def test_topic_events_of_no_offsets_need_no_query() -> None:
     session = _Session([], fail=True)
     assert await store_with(session).get_topic_events("t", []) == []
+
+
+@pytest.mark.asyncio
+async def test_history_is_read_of_a_custom_events_type_too() -> None:
+    """A custom event's type is text, not an EventType (see events.md)."""
+    session = _Session([])
+    types: Any = [EventType.NODE_INVOKE, "Audit"]
+    assert await store_with(session).get_agent_events("r", event_types=types) == []
+
+    [statement] = session.statements
+    assert "events.event_type IN ('Audit', 'NodeInvoke')" in sql(statement)
 
 
 @pytest.mark.asyncio

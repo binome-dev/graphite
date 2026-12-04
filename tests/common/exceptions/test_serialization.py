@@ -153,24 +153,41 @@ def test_invoke_context_refuses_kwargs_json_cannot_hold() -> None:
         )
 
 
-def test_error_to_dict_is_json_safe_with_exotic_invoke_context_kwargs() -> None:
+def test_error_to_dict_holds_the_requests_ids_not_its_kwargs() -> None:
+    """The details reach logs and trace spans; the free-form kwargs, which may
+    hold what an app would not trace, stay on the failed event's own context."""
     at = datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
     ctx = InvokeContext(
         conversation_id="c",
         invoke_id="i",
         assistant_request_id="a",
-        kwargs={"at": at, "tags": ("a", "b"), "nested": {"at": at}},
+        kwargs={"at": at, "pin": "4921"},
     )
     err = GrafiError("boom", invoke_context=ctx)
     details = error_to_dict(err, include_traceback=False)
 
-    # The whole payload must be JSON-serializable for JSONB persistence.
-    json.dumps(details)
-    assert details["invoke_context"]["kwargs"] == {
-        "at": "2026-01-02T03:04:05Z",
-        "tags": ["a", "b"],
-        "nested": {"at": "2026-01-02T03:04:05Z"},
-    }
+    assert "4921" not in json.dumps(details)  # JSON, as an event stores it.
+    assert details["invoke_context"]["conversation_id"] == "c"
+    assert details["invoke_context"]["assistant_request_id"] == "a"
+    assert "kwargs" not in details["invoke_context"]
+
+
+def test_an_errors_text_shows_the_requests_ids_not_its_kwargs() -> None:
+    """Its text is logged, stored as a failed event's error, and traced with
+    the exception, whatever hides a span's inputs and outputs."""
+    ctx = InvokeContext(
+        conversation_id="c",
+        invoke_id="i",
+        assistant_request_id="a",
+        kwargs={"session_token": "tok-4921"},
+    )
+    inner = GrafiError("inner", invoke_context=ctx)
+    outer = GrafiError("outer", invoke_context=ctx, cause=inner)
+
+    assert "tok-4921" not in str(outer)
+    assert "tok-4921" not in json.dumps(outer.to_dict())
+    assert "'conversation_id': 'c'" in str(outer)
+    assert "'assistant_request_id': 'a'" in str(outer)
 
 
 def test_error_to_dict_is_json_safe_with_a_context_never_validated() -> None:
@@ -180,15 +197,14 @@ def test_error_to_dict_is_json_safe_with_a_context_never_validated() -> None:
         conversation_id="c",
         invoke_id="i",
         assistant_request_id="a",
-        user_id="",
-        kwargs={"obj": _Weird()},
+        user_id=_Weird(),
     )
     err = GrafiError("boom", invoke_context=ctx)
     details = error_to_dict(err, include_traceback=False)
 
     json.dumps(details)
     # The non-serializable object is rendered to a string, not dropped.
-    assert isinstance(details["invoke_context"]["kwargs"]["obj"], str)
+    assert details["invoke_context"]["user_id"] == "<weird-object>"
 
 
 def test_iter_cause_chain_yields_outermost_first_and_is_cycle_safe() -> None:

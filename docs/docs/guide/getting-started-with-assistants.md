@@ -287,13 +287,13 @@ async def main():
     model = os.getenv("OPENAI_MODEL")
 
     builder = FinanceAssistant.builder()
-    assistant = (
-        builder
-        .system_message(system_message)
-        .model(model)
-        .api_key(api_key)
-        .build()
-    )
+    if system_message:  # Each is optional: the assistant has its defaults.
+        builder.system_message(system_message)
+    if model:
+        builder.model(model)
+    if api_key:
+        builder.api_key(api_key)
+    assistant = builder.build()
 
     """Main function to run the assistant."""
     user_input = "What are the key factors to consider when choosing between a 401(k) and a Roth IRA?"
@@ -446,8 +446,8 @@ context = InvokeContext(
 )
 
 # Use the same context across multiple interactions
-response1 = stock_assistant.run("Give me the best stock today to buy for a 10% gain in 2025", context)
-response2 = currency_assistant.run("The lyra crashed, what's the best currency to exchange to?", context)
+response1 = await stock_assistant.run("Give me the best stock today to buy for a 10% gain in 2025", context)
+response2 = await currency_assistant.run("The lyra crashed, what's the best currency to exchange to?", context)
 ```
 
 

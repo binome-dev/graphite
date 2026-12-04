@@ -33,7 +33,7 @@ from grafi.topics.topic_impl.topic import Topic
 from grafi.workflows.impl.event_driven_workflow import EventDrivenWorkflow
 from grafi.workflows.workflow import Workflow
 from grafi.workflows.workflow import WorkflowBuilder
-from tests.wiring import answered_by
+from tests.wiring import known_at
 from tests.wiring import offered_to
 
 
@@ -793,7 +793,7 @@ class TestEventDrivenWorkflowSerialization:
         assert isinstance(function_tool, FunctionCallTool)
         assert function_tool.functions["get_weather"] is get_weather
         assert offered_to(restored, "llm_node") == ["get_weather"]
-        assert answered_by(restored, "function_node") == {
+        assert known_at(restored, "function_node") == {
             "function_call": frozenset({"get_weather"})
         }
 
@@ -806,7 +806,7 @@ class TestEventDrivenWorkflowSerialization:
         )
 
         assert offered_to(original, "llm_node") == ["get_time"]
-        assert answered_by(original, "function_node") == {
+        assert known_at(original, "function_node") == {
             "function_call": frozenset({"get_time"})
         }
 
@@ -821,7 +821,7 @@ class TestEventDrivenWorkflowSerialization:
 
         assert offered_to(original, "llm_node") == ["get_weather", "get_time"]
         assert [spec.name for spec in llm.get_function_specs()] == ["get_time"]
-        assert answered_by(original, "function_node") == {
+        assert known_at(original, "function_node") == {
             "function_call": frozenset({"get_time", "get_weather"})
         }
         data = original.model_dump(mode="json")
@@ -859,6 +859,12 @@ class TestEventDrivenWorkflowSerialization:
         with warnings.catch_warnings():
             warnings.simplefilter("error")  # Where the specs are set, not at runs.
             original._wire()
+
+    def test_offered_to_says_which_node_it_does_not_know(
+        self, original: EventDrivenWorkflow
+    ):
+        with pytest.raises(KeyError, match="The workflow has no node 'nope'"):
+            original.offered_to("nope")
 
     def test_a_node_naming_an_unknown_topic_fails(self, original: EventDrivenWorkflow):
         data = original.model_dump(mode="json")

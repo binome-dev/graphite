@@ -223,17 +223,19 @@ class OpenAICompatibleTool(LLM):
                     index = fragment.index
                     call = at_index.get(index)
                     if call is None or fragment.id not in (None, "", call["id"]):
-                        call = {"id": "", "type": "function", "function": {}}
+                        # A call without arguments may never carry any.
+                        call = {
+                            "id": "",
+                            "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        }
                         calls.append(call)
                         at_index[index] = call
                     call["id"] = fragment.id or call["id"]
                     function: Dict[str, Any] = call["function"]
-                    if fragment.function and fragment.function.name:
-                        function["name"] = fragment.function.name
-                    if fragment.function and fragment.function.arguments:
-                        function["arguments"] = (
-                            function.get("arguments", "") + fragment.function.arguments
-                        )
+                    if fragment.function:
+                        function["name"] = fragment.function.name or function["name"]
+                        function["arguments"] += fragment.function.arguments or ""
         return Message.model_validate(
             {
                 "role": "assistant",

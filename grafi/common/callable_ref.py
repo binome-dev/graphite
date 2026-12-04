@@ -86,9 +86,10 @@ def serialize_callable(fn: Callable[..., Any]) -> Dict[str, Any]:
         return {"ref": ref}
     raise save_refused(
         CallableSerializationError(
-            f"Cannot serialize callable {_name(fn)} without pickle. Make it an "
-            "importable module-level function (serialized as a reference) or a "
-            "CallableComponent subclass (serialized as its fields)."
+            f"Cannot serialize callable {_name(fn)} without pickle. Make it a "
+            "module-level function of an importable module, not of the script "
+            "being run (serialized as a reference), or a CallableComponent "
+            "subclass (serialized as its fields)."
         )
     )
 

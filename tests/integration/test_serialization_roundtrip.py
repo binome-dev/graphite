@@ -64,7 +64,7 @@ from grafi.topics.topic_impl.input_topic import InputTopic
 from grafi.topics.topic_impl.output_topic import OutputTopic
 from grafi.topics.topic_impl.topic import Topic
 from grafi.workflows.impl.event_driven_workflow import EventDrivenWorkflow
-from tests.wiring import answered_by
+from tests.wiring import known_at
 from tests.wiring import offered_to
 
 ENV = {
@@ -450,7 +450,7 @@ def _offered(assistant: Assistant) -> Dict[str, Any]:
         if isinstance(node.tool, LLM):
             offered[name] = sorted(offered_to(assistant.workflow, name))
         elif isinstance(node.command, FunctionCallCommand):
-            offered[name] = answered_by(assistant.workflow, name)
+            offered[name] = known_at(assistant.workflow, name)
     return offered
 
 

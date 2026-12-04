@@ -9,7 +9,6 @@ from typing import Optional
 from typing import Self
 from typing import Sequence
 
-from ollama import ChatResponse
 from pydantic import Field
 from pydantic import model_validator
 
@@ -29,6 +28,7 @@ from grafi.tools.llms.llm import LLMBuilder
 
 try:
     import ollama
+    from ollama import ChatResponse
 except ImportError:
     raise ImportError(
         "`ollama` not installed. Please install using `pip install ollama`"

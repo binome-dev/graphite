@@ -17,18 +17,11 @@ While the platform is designed for maximum flexibility, certain conventions guid
 ### InWorkflow Topics
 
 - **Human in the Loop**: Used when user intervention is required within workflows; the system uses paired InWorkflowOutputTopic and InWorkflowInputTopic for coordinated human interactions.
-- **InWorkflowOutputTopic**: Posts `OutputTopicEvent` objects that require human interaction or review.
-- **InWorkflowInputTopic**: Receives user responses via `publish_input_data()` based on upstream events from the paired output topic.
+- **InWorkflowOutputTopic**: Carries a request for an answer, such as a human's review; the caller gets it as an output of the run.
+- **InWorkflowInputTopic**: Receives the answer, which the caller sends in a new invoke of the same request; each output topic names the input topics it is paired with (see [Output Topics](topics/output_topics.md)).
 - **Workflow Coordination**: These topics work together to enable seamless human-in-the-loop workflows with proper event coordination.
 
 **Rationale**: Structuring input and output channels ensures clarity, preventing multiple consumers from inadvertently processing final outputs and providing a clear path for user-driven requests.
-
-## OutputTopicEvent
-
-- **Dedicated for Assistant**: If a newly received event is an `OutputTopicEvent`, the workflow's `on_event()` skips subscription checks, since only the Assistant should consume it.
-- **Exclusive Destination**: `OutputTopicEvent` can only be published to **agent_output_topic** or **InWorkflowOutputTopic**, ensuring a clear boundary for user-facing outputs.
-
-**Rationale**: Limiting `OutputTopicEvent` usage avoids confusion over who should read final results, reinforcing the principle of single responsibility for returning data to the user.
 
 ## Stream Usage
 

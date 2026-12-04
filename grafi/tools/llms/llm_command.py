@@ -92,8 +92,12 @@ class LLMCommand(Command):
                 for position, tool_call in enumerate(message.tool_calls, start=1):
                     result = tool_call_messages.get(tool_call.id)
                     if result is None:
+                        # The app's to answer; or another node's, not yet in:
+                        # nodes answering one reply's calls answer one by one.
                         logger.warning(
-                            f"Tool call message not found for id: {tool_call.id}, add an empty message"
+                            f"No result yet for tool call {tool_call.id} "
+                            f"({tool_call.function.name}): the LLM is asked "
+                            "with an empty one."
                         )
                         result = Message.model_validate(
                             {

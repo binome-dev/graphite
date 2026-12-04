@@ -22,8 +22,10 @@ A ``ThresholdCondition(field="score", minimum=0.8)`` is saved as::
      "field": "score", "minimum": 0.8}
 
 No pickle, no embedded code: loading re-imports the class, from a trusted
-module, and validates its fields, so a tampered manifest can at most build a
-declared component with declared fields -- never execute arbitrary code.
+module, and validates its fields, so a manifest builds only declared
+components with declared fields. Those still do what their fields say, such as
+call the endpoint or run the command a field names: see the manifests guide's
+Trust section.
 """
 
 from abc import ABC

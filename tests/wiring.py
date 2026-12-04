@@ -15,8 +15,8 @@ def offered_to(workflow: Workflow, node: str) -> List[str]:
     return [spec.name for spec in workflow.offered_to(node)]
 
 
-def answered_by(workflow: Workflow, node: str) -> Mapping[str, FrozenSet[str]]:
-    """By topic: the functions offered to the LLMs calling there, where
+def known_at(workflow: Workflow, node: str) -> Mapping[str, FrozenSet[str]]:
+    """By topic: the functions known to the LLMs calling there, where
     ``node`` also answers the calls naming another."""
     assert isinstance(workflow, EventDrivenWorkflow)
-    return workflow._wire().wiring.get(node, Wiring()).offered  # As a run's.
+    return workflow._wire().wiring.get(node, Wiring()).known  # As a run's.

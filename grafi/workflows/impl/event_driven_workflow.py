@@ -25,6 +25,7 @@ from grafi.common.events.topic_events.consume_from_topic_event import (
 from grafi.common.events.topic_events.publish_to_topic_event import PublishToTopicEvent
 from grafi.common.exceptions import WorkflowError
 from grafi.common.models.function_spec import FunctionSpecs
+from grafi.nodes.node_base import NodeBase
 from grafi.runtime.deltas import Delta
 from grafi.runtime.wiring import Wiring
 from grafi.runtime.wiring import wired
@@ -49,6 +50,24 @@ _SKIPPED_TOPIC_METHODS = tuple(
     and not name.startswith(("_", "model_"))
     and name != "prepare_publication"
 )
+
+
+class _Answerer(NamedTuple):
+    """A function-call node, with its tool and the functions the tool offers."""
+
+    node: NodeBase
+    tool: FunctionCallTool
+    specs: FunctionSpecs
+
+
+def _readers(answerers: List[_Answerer], topic_name: str) -> List[_Answerer]:
+    """The function-call nodes reading a topic, in the order they answer its
+    calls: those the topic alone sets running, then those waiting for other
+    topics too, which may never run for a call; in the workflow's order."""
+    reading = [a for a in answerers if topic_name in a.node._subscribed_topics]
+    return sorted(
+        reading, key=lambda a: not a.node.can_invoke_with_topics([topic_name])
+    )
 
 
 class _Wired(NamedTuple):
@@ -232,42 +251,47 @@ class EventDrivenWorkflow(Workflow):
         return topics, readers
 
     def _wire_function_calls(self, warn: bool = False) -> Dict[str, Wiring]:
-        """Wire the function calls. Each LLM node is offered the functions of
-        the function-call nodes reading its calls: those reading a topic it
-        publishes to, or, for an in-workflow output topic, a topic paired with
-        it, where the reply comes. On each topic carrying calls, the first
-        function-call node reading it (preferring one with on_error="return") also
-        answers the calls naming a function no LLM calling there was offered,
-        so that every call reaching a function-call node gets a result.
-
-        Returns what each node is wired with, by name. With ``warn``, as the
-        workflow is built or asked what an LLM is offered, warns
-        (UserWarning) of a spec given to an LLM for a function a function-call
-        node reading its calls answers, whose own spec is offered.
+        """What each node is wired with for function calls, by name: an LLM
+        node with the functions it is offered (see :meth:`_wire_llms`), a
+        function-call node with the calls it answers (see
+        :meth:`_wire_answers`). With ``warn``, as the workflow is built or
+        asked what an LLM is offered, each warns (UserWarning) of what hides
+        a spec or a function.
         """
         answerers = [
-            (node, node.tool)
+            _Answerer(node, node.tool, node.tool.get_function_specs())
             for node in self.nodes.values()
             if isinstance(node.tool, FunctionCallTool)
         ]
-        node_wiring: Dict[str, Wiring] = {}
-        offered: Dict[str, Set[str]] = {}  # By topic: what its callers offer.
+        wiring, known = self._wire_llms(answerers, warn)
+        wiring.update(self._wire_answers(answerers, known, warn))
+        return wiring
+
+    def _wire_llms(
+        self, answerers: List[_Answerer], warn: bool
+    ) -> Tuple[Dict[str, Wiring], Dict[str, Set[str]]]:
+        """Each LLM node's wiring, and, by topic carrying calls, the functions
+        known to the LLMs calling there. An LLM node is offered the functions
+        of the function-call nodes reading its calls: those reading a topic it
+        publishes to, or, for an in-workflow output topic, a topic paired with
+        it, where the reply comes. Warns of a spec given to an LLM for a
+        function one of those nodes answers, whose own spec is offered."""
+        wiring: Dict[str, Wiring] = {}
+        known: Dict[str, Set[str]] = {}
         for node in self.nodes.values():
             if not isinstance(node.tool, LLM):
                 continue
-            topics = {topic.name for topic in node.publish_to}
+            topics = [topic.name for topic in node.publish_to]
             for topic in node.publish_to:
                 if isinstance(topic, InWorkflowOutputTopic):
-                    topics.update(topic.paired_in_workflow_input_topic_names)
+                    topics += topic.paired_in_workflow_input_topic_names
             functions = tuple(
                 spec
-                for reader, tool in answerers
-                if topics & reader._subscribed_topics.keys()
-                for spec in tool.get_function_specs()
+                for topic_name in dict.fromkeys(topics)
+                for reader in _readers(answerers, topic_name)
+                for spec in reader.specs
             )
-            node_wiring[node.name] = Wiring(
-                tool_id=node.tool.tool_id, functions=functions
-            )
+            wiring[node.name] = Wiring(tool_id=node.tool.tool_id, functions=functions)
             shadowed = {s.name for s in node.tool.function_specs} & {
                 s.name for s in functions
             }
@@ -279,26 +303,69 @@ class EventDrivenWorkflow(Workflow):
                     "LLM specs only for functions the app answers.",
                     UserWarning,
                 )
-            with wired(node_wiring[node.name]):  # As a step of the node sees.
+            with wired(wiring[node.name]):  # As a step of the node sees.
                 names = {spec.name for spec in node.tool.get_function_specs()}
             for topic_name in topics:
-                offered.setdefault(topic_name, set()).update(names)
-        answers: Dict[Tuple[str, str], Dict[str, FrozenSet[str]]] = {}
-        for topic_name, names in offered.items():
+                known.setdefault(topic_name, set()).update(names)
+        return wiring, known
+
+    def _wire_answers(
+        self, answerers: List[_Answerer], known: Dict[str, Set[str]], warn: bool
+    ) -> Dict[str, Wiring]:
+        """Each function-call node's wiring: on each topic carrying calls it
+        reads, the functions it answers there, and whether it answers the
+        unknown ones. A function of a node that the topic alone sets running
+        is answered there by the first such node alone, whose spec is the one
+        offered; a node waiting for other topics too, which may never run for
+        a call, hides no other's. The first node reading a topic (one the
+        topic alone sets running, and with on_error="return", if any) also
+        answers the calls there naming a function no LLM calling there knows. Warns of a function another node answers in a node's place.
+        Only nodes running a FunctionCallCommand are wired so."""
+        answers: Dict[str, Dict[str, FrozenSet[str]]] = {}  # By node, by topic.
+        fallback: Dict[str, Dict[str, FrozenSet[str]]] = {}
+        for topic_name, names in known.items():
             readers = [
-                (reader, tool)
-                for reader, tool in answerers
-                if topic_name in reader._subscribed_topics
-                and isinstance(reader.command, FunctionCallCommand)
+                reader
+                for reader in _readers(answerers, topic_name)
+                if isinstance(reader.node.command, FunctionCallCommand)
             ]
-            if readers:
-                first, tool = min(readers, key=lambda pair: pair[1].on_error == "raise")
-                answers.setdefault((first.name, tool.tool_id), {})[topic_name] = (
-                    frozenset(names)
+            runs = [r.node.can_invoke_with_topics([topic_name]) for r in readers]
+            answered: Dict[str, str] = {}  # By function: the node answering it.
+            for reader, alone in zip(readers, runs):
+                own = {spec.name for spec in reader.specs}
+                hidden = {
+                    name: answered[name] for name in sorted(own & answered.keys())
+                }
+                if warn and hidden:
+                    warnings.warn(
+                        f"Function-call node {reader.node.name!r} has "
+                        f"functions that other nodes reading {topic_name!r} "
+                        f"answer there ({hidden}, by function): it does not "
+                        "answer the calls to them there. Name the functions "
+                        "apart, or have the nodes read different topics.",
+                        UserWarning,
+                    )
+                answers.setdefault(reader.node.name, {})[topic_name] = frozenset(
+                    own - hidden.keys()
                 )
-        for (name, tool_id), by_topic in answers.items():
-            node_wiring[name] = Wiring(tool_id=tool_id, offered=by_topic)
-        return node_wiring
+                if alone:
+                    for name in own:
+                        answered.setdefault(name, reader.node.name)
+            if readers:  # One the topic alone sets running, if any, comes first.
+                first, _ = min(
+                    zip(readers, runs),
+                    key=lambda r: (not r[1], r[0].tool.on_error == "raise"),
+                )
+                fallback.setdefault(first.node.name, {})[topic_name] = frozenset(names)
+        return {
+            reader.node.name: Wiring(
+                tool_id=reader.tool.tool_id,
+                answers=answers[reader.node.name],
+                known=fallback.get(reader.node.name, {}),
+            )
+            for reader in answerers
+            if reader.node.name in answers
+        }
 
     def offered_to(self, node_name: str) -> FunctionSpecs:
         """The functions the LLM of the node ``node_name`` is offered in its
@@ -309,6 +376,8 @@ class EventDrivenWorkflow(Workflow):
             KeyError: If the workflow has no node ``node_name``.
             ValueError: If the node does not run an LLM.
         """
+        if node_name not in self.nodes:
+            raise KeyError(f"The workflow has no node {node_name!r}.")
         llm = self.nodes[node_name].tool
         if not isinstance(llm, LLM):
             raise ValueError(f"Node {node_name!r} does not run an LLM.")

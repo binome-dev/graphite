@@ -108,16 +108,23 @@ path that checks it. It checks the envelope's kind before building anything,
 and accepts only what saving writes: every component in it names its class,
 holds no field saving leaves out, gives no secret as a value, and reads only
 each secret field's own environment variable, or one `allow_env` names (see
-[Secrets](#secrets)). A component class with an `__init__` of its own cannot be
-loaded this way, as pydantic would call it without these rules: set such a
-class up in `model_post_init`.
+[Secrets](#secrets)). A component class with an `__init__` of its own, or
+holding in a saved field a pydantic model with one (in a list, a
+dataclass...), cannot be loaded this way, as pydantic would call it without
+these rules: set such a class up in `model_post_init`, and hold such a model
+in a field left out of manifests, `Field(default=None, exclude=True)`. A
+validator of yours that builds a model from its input builds it as code does,
+without these rules, unless it passes `info.context` on; so does one that sets
+a field left out of manifests from a saved one.
 
 Whatever the data holds, `from_manifest` raises `ManifestError` (an
 `UntrustedImportError` is one), `pydantic.ValidationError`, or an `OSError`
 reading a file; a workflow invalid as built, such as one with no input topic,
-is a `ManifestError` with the `WorkflowError` as its cause. So pass untrusted
-input, as text, bytes or a dict, to `from_manifest`, and handle `ManifestError`
-and `pydantic.ValidationError`. `model_validate`, by contrast, raises a
+is a `ManifestError` with the `WorkflowError` as its cause. So give data you
+did not write, as text, bytes or a dict, to `from_manifest`, and handle
+`ManifestError` and `pydantic.ValidationError`: it limits what the data
+imports and which variables it reads, and is not a sandbox (see
+[Trust](#trust)). `model_validate`, by contrast, raises a
 `ManifestError` met while loading as itself, not as a `ValidationError`, so a
 web framework validating a request body would report it as a server error.
 
@@ -339,6 +346,18 @@ example below does: an MCP configuration chooses what runs, so it is code's, or
 a manifest's you trust. Each call connects anew, so calls hold no state in
 common; calls made at once to a stdio server each start its process, with no
 cap.
+
+An error of a connection made with `${VAR}`s, raised connecting or calling, is
+raised as `grafi.tools.mcp_config.MCPError` (one closing is logged as one),
+since its message may show them in any spelling, as an HTTP error's shows its
+URL; it takes the error's place for the LLM, the events, grafi's log and its
+spans. A server's own
+error, a tool's or the protocol's, keeps its message, a value it connected
+with, of 8 characters or more, shown as `${VAR}`, and a URL in it cut to its
+host, or to the `${VAR}` holding its start, such as a base URL; any other keeps its kind alone, such as `HTTPStatusError (HTTP
+401)`. Either way, the error replaced is its `__context__`. Prefer a header to a URL
+for a server's secret: HTTP clients log the URLs they call, and fastmcp's own
+spans, where a tracer records them, hold an error as it was.
 
 ```python
 from typing import Any, Dict

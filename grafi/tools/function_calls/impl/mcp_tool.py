@@ -2,6 +2,7 @@ from typing import Any
 from typing import Dict
 from typing import Iterable
 from typing import List
+from typing import Tuple
 
 from pydantic import BaseModel
 from pydantic import Field
@@ -94,15 +95,22 @@ class MCPTool(MCPConnected, FunctionCallTool):
         own wins over a server's tool of the same name (and is warned of)."""
         given = kwargs["function_specs"] = kwargs.get("function_specs") or []
 
-        async def listing(client: Any) -> Dict[str, Any]:
-            tools = await client.list_tools()
+        async def listing(client: Any) -> Tuple[Any, Any, Any]:
+            return (
+                await client.list_tools(),
+                await client.list_resources(),
+                await client.list_prompts(),
+            )
+
+        def fields(listed: Tuple[Any, Any, Any]) -> Dict[str, Any]:
+            tools, resources, prompts = listed
             return {
                 "function_specs": [*given, *map(mcp_spec, tools)],
-                "resources": await client.list_resources(),
-                "prompts": await client.list_prompts(),
+                "resources": resources,
+                "prompts": prompts,
             }
 
-        return await cls._listed(kwargs, listing)
+        return await cls._listed(kwargs, listing, fields)
 
     @classmethod
     def builder(cls) -> "MCPToolBuilder":
@@ -130,13 +138,10 @@ class MCPTool(MCPConnected, FunctionCallTool):
 
         async with self._connect() as client:
             prompt = await client.get_prompt(prompt_name, arguments=arguments)
-            return [
-                Message(
-                    role=message.role,
-                    content=message.content,
-                )
-                for message in prompt.messages
-            ]
+        return [
+            Message(role=message.role, content=message.content)
+            for message in prompt.messages
+        ]
 
     async def get_resources(self, uri: str) -> List:
         if not any(resource.uri.encoded_string() == uri for resource in self.resources):

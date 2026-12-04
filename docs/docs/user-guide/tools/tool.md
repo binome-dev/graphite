@@ -61,6 +61,8 @@ messages = await tool.invoke(invoke_context, input_messages)
 process_messages(messages)
 ```
 
+A tool reads its input, and does not change it: the messages it is given are those published, which every node reading the topic is given, and which an in-memory event store keeps. To change one, copy it, `message.model_copy(update={...})`, and return the copy.
+
 ### Message Conversion
 
 A tool returns `Message` objects. To turn a value into messages the way `FunctionTool` does (messages as they are, `None` as none, anything else as one message holding it as text, JSON unless a string), use `grafi.tools.results.as_messages`:
@@ -239,8 +241,8 @@ restored = Tool.model_validate(data)  # A TextProcessorTool.
 ```
 
 `model_validate` trusts its data, as code; load data you did not write with
-`Tool.from_manifest(data)`, which checks it (see
-[Manifests](../manifests.md)). A field holding something that is not data, such
+`Tool.from_manifest(data)`, which checks what it imports and reads, though
+not what it then calls (see [Manifests](../manifests.md#trust)). A field holding something that is not data, such
 as a client or an index, is left out with a default,
 `Field(default=None, exclude=True)`, so what is saved can be loaded, and a
 secret is declared with `env_secret("VAR")`.

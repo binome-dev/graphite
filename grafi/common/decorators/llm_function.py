@@ -55,6 +55,11 @@ def llm_function(func: Callable[P, R]) -> Callable[P, R]:
     ``**kwargs`` are rejected. Descriptions come from the docstring: its
     summary for the function, its ``Args`` for parameters.
     """
+    if isinstance(func, (staticmethod, classmethod)):
+        raise TypeError(
+            "@llm_function goes on a function, or on a tool's method taking "
+            "self: not on a static or class method."
+        )
     setattr(func, "_function_spec", _function_spec(func))
     return func
 
@@ -102,10 +107,12 @@ def _function_spec(func: Callable[..., Any]) -> FunctionSpec:
 
 def is_invoke_context(annotation: Any) -> bool:
     """Whether a parameter so annotated takes the request's ``InvokeContext``:
-    ``InvokeContext``, or ``Optional[InvokeContext]``."""
+    ``InvokeContext`` or a subclass of it, also ``Optional`` or ``Annotated``."""
+    if get_origin(annotation) is Annotated:
+        return is_invoke_context(get_args(annotation)[0])
     if get_origin(annotation) in (Union, types.UnionType):
-        return InvokeContext in get_args(annotation)
-    return annotation is InvokeContext
+        return any(is_invoke_context(arg) for arg in get_args(annotation))
+    return inspect.isclass(annotation) and issubclass(annotation, InvokeContext)
 
 
 def _type_to_schema(annotation: Any) -> JsonSchema:

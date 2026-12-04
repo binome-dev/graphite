@@ -10,6 +10,7 @@ class in its data is tested in test_manifest_component.py, and its secrets in
 test_manifest_secrets.py.
 """
 
+import dataclasses
 import json
 import re
 from pathlib import Path
@@ -178,6 +179,283 @@ def test_a_component_with_its_own_init_is_never_loaded_from_a_manifest() -> None
     assert type(loaded) is Initialized
     assert (loaded.name, loaded.size) == ("i", 7)
     assert type(Holder.model_validate(nested["spec"]).item) is Initialized
+
+
+class OwnInitSettings(BaseModel):
+    """A plain model with an __init__ of its own."""
+
+    servers: Dict[str, Any] = Field(default_factory=dict)
+
+    def __init__(self, **data: Any) -> None:
+        super().__init__(**data)
+
+
+class Layer(BaseModel):
+    settings: Optional[OwnInitSettings] = None
+
+
+@dataclasses.dataclass
+class Wrapped:
+    settings: Optional[OwnInitSettings] = None
+
+
+class Configured(Component):
+    """A component holding such a model, within another."""
+
+    layers: List[Layer] = Field(default_factory=list)
+
+
+class Wrapping(Component):
+    """A component holding such a model, in a dataclass."""
+
+    wrapped: Wrapped = Field(default_factory=Wrapped)
+
+
+@pytest.mark.parametrize(
+    "component",
+    [
+        Configured(layers=[Layer(settings=OwnInitSettings())]),
+        Wrapping(wrapped=Wrapped(settings=OwnInitSettings())),
+    ],
+)
+def test_a_component_holding_a_model_with_its_own_init_is_never_loaded(
+    component: Component,
+) -> None:
+    """Pydantic validates such a model by calling its __init__, so what it
+    holds would load without from_manifest()'s rules, such as allow_env."""
+    manifest = component.to_manifest()
+    name = type(component).__name__
+
+    with pytest.raises(ManifestError, match=f"{name} holds OwnInitSettings, with"):
+        Component.from_manifest(manifest)
+    # In code, it is built and loaded as any component is.
+    assert type(Component.model_validate(manifest["spec"])) is type(component)
+
+
+class Indexed(Component):
+    """A component holding such a model in a field manifests leave out, as a
+    client or an index is held."""
+
+    size: int = 1
+    settings: Optional[OwnInitSettings] = Field(default=None, exclude=True)
+
+
+class IndexedTwice(Component):
+    """Held twice, the model is defined once and referred to."""
+
+    documents: Optional[OwnInitSettings] = Field(default=None, exclude=True)
+    queries: Optional[OwnInitSettings] = Field(default=None, exclude=True)
+
+
+class Tree(BaseModel):
+    """A recursive model with an __init__ of its own."""
+
+    children: List["Tree"] = Field(default_factory=list)
+
+    def __init__(self, **data: Any) -> None:
+        super().__init__(**data)
+
+
+class Forest(Component):
+    tree: Optional[Tree] = Field(default=None, exclude=True)
+
+
+class SavedForest(Component):
+    tree: Optional[Tree] = None
+
+
+class Extras(Component):
+    """Its extra keys are held as such models."""
+
+    model_config = {"extra": "allow"}
+    __pydantic_extra__: Dict[str, OwnInitSettings]  # type: ignore[assignment]
+
+
+class Deferred(Component):
+    """Its schema is built when it is first validated."""
+
+    model_config = {"defer_build": True}
+    settings: Optional[OwnInitSettings] = None
+
+
+class HoldsDeferred(Component):
+    child: Optional[Deferred] = None
+
+
+class Shown(BaseModel):
+    """What a model serializes as is no data a manifest gives."""
+
+    size: int = 1
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def settings(self) -> OwnInitSettings:
+        return OwnInitSettings()
+
+
+class HoldsShown(Component):
+    shown: Shown = Field(default_factory=Shown)
+
+
+class NamedLikeSchemaKeys(BaseModel):
+    """Fields named as a schema's own keys are fields all the same."""
+
+    serialization: Optional[OwnInitSettings] = None
+    return_schema: Optional[OwnInitSettings] = None
+
+
+class HoldsOddNames(Component):
+    inner: NamedLikeSchemaKeys = Field(default_factory=NamedLikeSchemaKeys)
+
+
+class GhostChild(Component):
+    """Its annotation names a class only its parent is rebuilt with."""
+
+    note: Optional["GhostNote"] = None  # type: ignore[name-defined]  # noqa: F821
+
+
+class GhostParent(Component):
+    child: Optional[GhostChild] = None
+
+
+class ShadowChild(Component):
+    """As GhostChild, for a parent rebuilt with a model with its own init."""
+
+    note: Optional["ShadowNote"] = None  # type: ignore[name-defined]  # noqa: F821
+
+
+class ShadowParent(Component):
+    child: Optional[ShadowChild] = None
+
+
+def test_a_model_held_in_a_field_named_as_a_schema_key_is_refused() -> None:
+    held = NamedLikeSchemaKeys(serialization=OwnInitSettings())
+    manifest = HoldsOddNames(inner=held).to_manifest()
+
+    with pytest.raises(ManifestError, match="HoldsOddNames holds OwnInitSettings"):
+        Component.from_manifest(manifest)
+
+
+def _parent_manifest(parent: type, child: type, note: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "apiVersion": API_VERSION,
+        "kind": parent.__name__,
+        "spec": {
+            "class": import_path(parent),
+            "child": {"class": import_path(child), "note": note},
+        },
+    }
+
+
+_CYCLE: List[Any] = []
+_CYCLE.append(_CYCLE)
+
+
+class SelfHolding(Component):
+    """A default holding itself is no schema to walk, and no loop."""
+
+    blob: Any = Field(default=_CYCLE, exclude=True)
+
+
+class SchemaShapedValues(Component):
+    """A default and a JSON Schema extra are values, whatever they look like."""
+
+    item: Dict[str, Any] = Field(
+        default={"type": "definition-ref", "schema_ref": "Item"},
+        json_schema_extra={"type": "definition-ref", "schema_ref": "nope"},
+    )
+
+
+def test_values_shaped_like_schemas_are_not_read_as_schemas() -> None:
+    loaded = Component.from_manifest(SchemaShapedValues().to_manifest())
+
+    assert isinstance(loaded, SchemaShapedValues)
+
+
+def test_a_default_holding_itself_is_checked_once() -> None:
+    loaded = Component.from_manifest(SelfHolding().to_manifest())
+
+    assert isinstance(loaded, SelfHolding)
+
+
+def test_a_component_is_checked_as_its_parent_validates_it() -> None:
+    """Within its parent, a component is validated with the copy of its
+    schema the parent holds, resolved as the parent was: that copy is what
+    is checked, whatever its own says, or whether it is built."""
+
+    class GhostNote(BaseModel):
+        x: int
+
+    class ShadowNote(BaseModel):  # As a module's class of that name could be.
+        x: int
+
+        def __init__(self, **data: Any) -> None:
+            super().__init__(**data)
+
+    GhostParent.model_rebuild(_types_namespace={"GhostNote": GhostNote})
+    ShadowParent.model_rebuild(_types_namespace={"ShadowNote": ShadowNote})
+    assert not isinstance(GhostChild.__pydantic_core_schema__, dict)
+
+    loaded = Component.from_manifest(
+        _parent_manifest(GhostParent, GhostChild, {"x": 1})
+    )
+    assert isinstance(loaded, GhostParent) and loaded.child is not None
+    with pytest.raises(ManifestError, match="ShadowParent holds ShadowNote"):
+        Component.from_manifest(_parent_manifest(ShadowParent, ShadowChild, {"x": 1}))
+
+
+def test_a_component_whose_schema_is_not_built_yet_is_checked_once_built() -> None:
+    """Validated within another first, its own schema is still pydantic's
+    stand-in; checked against that, it would hold nothing, and be let in."""
+    assert not isinstance(Deferred.__pydantic_core_schema__, dict)
+    child = {"class": import_path(Deferred), "settings": {"servers": {}}}
+    nested = {
+        "apiVersion": API_VERSION,
+        "kind": "HoldsDeferred",
+        "spec": {"class": import_path(HoldsDeferred), "child": child},
+    }
+
+    with pytest.raises(ManifestError, match="Deferred holds OwnInitSettings"):
+        Component.from_manifest(nested)
+    with pytest.raises(ManifestError, match="Deferred holds OwnInitSettings"):
+        Component.from_manifest({**nested, "kind": "Deferred", "spec": child})
+
+
+def test_a_model_a_saved_one_only_serializes_as_is_no_obstacle() -> None:
+    loaded = Component.from_manifest(HoldsShown().to_manifest())
+
+    assert isinstance(loaded, HoldsShown)
+
+
+@pytest.mark.parametrize("component", [IndexedTwice(), Forest()])
+def test_a_model_defined_once_and_held_only_in_unsaved_fields_is_no_obstacle(
+    component: Component,
+) -> None:
+    loaded = Component.from_manifest(component.to_manifest())
+
+    assert type(loaded) is type(component)
+
+
+@pytest.mark.parametrize("component", [SavedForest(tree=Tree()), Extras()])
+def test_such_a_model_a_manifest_can_give_is_refused_however_it_is_defined(
+    component: Component,
+) -> None:
+    with pytest.raises(ManifestError, match="with an __init__ of its own"):
+        Component.from_manifest(component.to_manifest())
+
+
+def test_a_model_with_its_own_init_in_a_field_never_saved_is_no_obstacle() -> None:
+    """A manifest cannot give that field, so nothing calls the __init__."""
+    manifest = Indexed(size=3, settings=OwnInitSettings()).to_manifest()
+
+    loaded = Component.from_manifest(manifest)
+
+    assert isinstance(loaded, Indexed)
+    assert (loaded.size, loaded.settings) == (3, None)  # Given again in code.
+    with pytest.raises(ManifestError, match="Indexed.settings is never saved"):
+        Component.from_manifest(
+            {**manifest, "spec": {**manifest["spec"], "settings": {"servers": {}}}}
+        )
 
 
 class Building(Component):

@@ -761,6 +761,23 @@ async def test_whole_calls_sent_at_one_index_stay_apart(
 
 
 @pytest.mark.asyncio
+async def test_a_streamed_call_without_arguments_is_a_call_with_none(
+    monkeypatch, openai_instance, invoke_context
+):
+    """Some servers send a call that takes no argument with empty arguments
+    in every fragment, as they return it whole."""
+    call = {"index": 0, "id": "a", "function": {"name": "now", "arguments": ""}}
+    _streaming_client(
+        monkeypatch,
+        [_chunk({"tool_calls": [call]}), _chunk({"tool_calls": [{"index": 0}]})],
+    )
+    message = await _streamed_answer(openai_instance, invoke_context)
+    assert [call.model_dump() for call in message.tool_calls] == [
+        {"id": "a", "type": "function", "function": {"name": "now", "arguments": ""}}
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_streamed_answer_keeps_its_annotations_and_its_first_choice(
     monkeypatch, openai_instance, invoke_context
 ):

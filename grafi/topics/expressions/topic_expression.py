@@ -74,7 +74,7 @@ def evaluate_subscription(expr: SubExpr, topics_with_new_msgs: List[str]) -> boo
 
 
 def extract_topics(expr: SubExpr) -> List[TopicBase]:
-    """Recursively collect topic names from a DSL expression tree."""
+    """Recursively collect the topics of a DSL expression tree."""
     if isinstance(expr, TopicExpr):
         return [expr.topic]
     elif isinstance(expr, CombinedExpr):

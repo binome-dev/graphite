@@ -6,7 +6,6 @@ from typing import Self
 from typing import TypeVar
 from typing import Union
 
-from loguru import logger
 from openinference.semconv.trace import OpenInferenceSpanKindValues
 from pydantic import Field
 
@@ -86,13 +85,7 @@ class AssistantBase(Component):
     def stop_workflow(self) -> None:
         """Stop every run in flight of this assistant's workflow, including
         other requests' runs; see ``EventDrivenWorkflow.stop()``."""
-        if hasattr(self.workflow, "stop"):
-            self.workflow.stop()
-        else:
-            # Fallback for workflows that don't support stop method
-            logger.warning(
-                f"Workflow {self.workflow.__class__.__name__} does not support stop method"
-            )
+        self.workflow.stop()
 
 
 T_A = TypeVar("T_A", bound=AssistantBase)

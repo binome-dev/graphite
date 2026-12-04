@@ -16,6 +16,7 @@ from openai.types.chat.chat_completion_role import ChatCompletionRole
 from openai.types.chat.chat_completion_tool_param import ChatCompletionToolParam
 from pydantic import BaseModel
 from pydantic import Field
+from pydantic import SerializeAsAny
 
 from grafi.common.models.default_id import default_id
 
@@ -30,8 +31,9 @@ class Message(BaseModel):
         str,
         Dict[str, Any],
         List[Dict[str, Any]],
-        BaseModel,
-        List[BaseModel],
+        # A model is saved with its own fields, and read back as a dict.
+        SerializeAsAny[BaseModel],
+        List[SerializeAsAny[BaseModel]],
         None,
     ] = None
     refusal: Optional[str] = None

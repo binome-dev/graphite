@@ -384,3 +384,35 @@ def test_a_forked_process_runs_sync_code() -> None:
             os._exit(code)
     _, status = os.waitpid(pid, 0)
     assert os.waitstatus_to_exitcode(status) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sync_calls_deltas_come_before_its_result_though_it_ended_at_once():
+    """A call may end before it is awaited: its deltas, queued on the loop
+    from its thread, are still delivered before the result is returned."""
+    from concurrent.futures import Executor
+    from concurrent.futures import Future
+
+    class EndsAtOnce(Executor):
+        def submit(self, fn: Any, /, *args: Any, **kwargs: Any) -> "Future[Any]":
+            job: "Future[Any]" = Future()
+            thread = threading.Thread(
+                target=lambda: job.set_result(fn(*args, **kwargs))
+            )
+            thread.start()
+            thread.join()  # Ended, before the caller awaits it.
+            return job
+
+    def speak() -> str:
+        emit_delta("Hello, ")
+        emit_delta("world")
+        return "said"
+
+    received: List[Delta] = []
+    with bind_services(ExecutionServices(executor=EndsAtOnce())):
+        with deltas_to(received.append, "node"):
+            result = await in_thread(speak)
+            delivered = [delta.content for delta in received]
+
+    assert result == "said"
+    assert delivered == ["Hello, ", "world"]

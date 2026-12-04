@@ -15,7 +15,6 @@ from typing import List
 from typing import Optional
 from typing import Self
 
-from google.genai import types
 from pydantic import Field
 
 from grafi.common.async_lifecycle import cleanup_on_exit
@@ -33,6 +32,7 @@ from grafi.tools.llms.llm import LLMBuilder
 
 try:
     from google import genai
+    from google.genai import types
     from google.genai.types import Content
     from google.genai.types import ContentListUnion
     from google.genai.types import FunctionDeclaration

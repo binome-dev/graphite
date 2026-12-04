@@ -72,7 +72,8 @@ def _of_types(where: Any, event_types: Optional[Collection[EventType]]) -> Any:
     then as recorded."""
     statement = select(EventModel).where(where)
     if event_types is not None:
-        types = sorted(event_type.value for event_type in event_types)
+        # A custom event's type is its text, as the codec stores it.
+        types = sorted(str(getattr(t, "value", t)) for t in event_types)
         statement = statement.where(EventModel.event_type.in_(types))
     return statement.order_by(EventModel.timestamp, EventModel.id)
 
@@ -95,8 +96,16 @@ class EventStorePostgres(EventStore):
             max_overflow: Maximum overflow connections beyond pool_size (default: 10).
             pool_timeout: Seconds to wait for a connection from the pool (default: 30).
         """
+        try:
+            url = make_url(db_url)
+        except Exception:  # Its text may show part of the URL's password.
+            raise ValueError(
+                "db_url is not a database URL, such as "
+                "postgresql://user:password@host/dbname (percent-encode a "
+                "password's special characters, as %40 for @)."
+            ) from None
         self.async_engine = create_async_engine(
-            make_url(db_url).set(drivername="postgresql+asyncpg"),
+            url.set(drivername="postgresql+asyncpg"),
             pool_size=pool_size,
             max_overflow=max_overflow,
             pool_timeout=pool_timeout,

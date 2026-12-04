@@ -126,7 +126,7 @@ async def in_thread(call: Callable[[], T], stop: Optional[threading.Event] = Non
     job = _executor().submit(contextvars.copy_context().run, call)
     future = asyncio.wrap_future(job)
     try:
-        return await asyncio.shield(future)
+        result = await asyncio.shield(future)
     except asyncio.CancelledError as cancelled:
         if future.done() and not cancelling():
             # Raised by the call itself, as by a cancelled future's result().
@@ -141,6 +141,11 @@ async def in_thread(call: Callable[[], T], stop: Optional[threading.Event] = Non
             if error is not None:
                 log_not_raised(error, "its caller was cancelled")
         raise
+    # A call that ended before it was awaited returns here without the loop
+    # turning (as of Python 3.13): turn it once, so that the deltas the call
+    # queued on the loop from its thread are delivered before its result.
+    await asyncio.sleep(0)
+    return result
 
 
 # grafi's pools for sync code, one for each event loop running it.

@@ -8,7 +8,6 @@ from grafi.topics.topic_impl.topic import TopicBuilder
 from grafi.topics.topic_types import TopicType
 
 
-# OutputTopic handles sync and async publishing of messages to the agent output topic.
 class InWorkflowOutputTopic(Topic):
     """
     Output topic for sending messages during an active workflow that expect responses.
@@ -47,14 +46,14 @@ class InWorkflowOutputTopic(Topic):
     @classmethod
     def builder(cls) -> "InWorkflowOutputTopicBuilder":
         """
-        Returns a builder for OutputTopic.
+        Returns a builder for InWorkflowOutputTopic.
         """
         return InWorkflowOutputTopicBuilder(cls)
 
 
 class InWorkflowOutputTopicBuilder(TopicBuilder[InWorkflowOutputTopic]):
     """
-    Builder for creating instances of Topic.
+    Builder for creating instances of InWorkflowOutputTopic.
     """
 
     def paired_in_workflow_input_topic_name(

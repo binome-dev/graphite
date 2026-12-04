@@ -311,7 +311,15 @@ class NodeBaseBuilder(BaseBuilder[T_N]):
 
         Returns:
             Self for method chaining.
+
+        Raises:
+            NodeExecutionError: If topic is not a Topic.
         """
+        if not isinstance(topic, TopicBase):
+            raise NodeExecutionError(
+                node_name=self.kwargs.get("name", "unknown"),
+                message=f"Invalid route: Expected a Topic, but got {type(topic)}",
+            )
         if "publisher_router" not in self.kwargs:
             self.kwargs["publisher_router"] = PublisherRouter()
         route_kwargs: Dict[str, Any] = {"topic": topic}

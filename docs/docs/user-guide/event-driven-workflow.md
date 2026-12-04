@@ -71,7 +71,8 @@ For function calling capabilities:
 
 - Identifies nodes using `FunctionCallTool`
 - Offers their functions to each LLM node that publishes to a topic they read, or to an in-workflow output topic paired with a topic they read
-- On each topic carrying LLM calls, the first function-call node reading it (preferring one with `on_error="return"`) also answers, with an error, the calls there naming a function no LLM calling there was offered, so that every call reaching a function-call node gets a result.
+- On each topic carrying LLM calls, the first function-call node reading it (preferring one the topic alone sets running, then one with `on_error="return"`) also answers, with an error, the calls there naming a function no LLM calling there was offered, so that every call reaching a function-call node gets a result. A function that several function-call nodes reading a topic have is answered there by the first of them that the topic alone sets running, and by no other, and its spec is the one offered (nodes waiting for other topics too hide no other's function); a `UserWarning` names them as the workflow is built.
+- The calls of one reply that different nodes answer are answered node by node, and the LLM is asked again as each node's results come: see [FunctionCallTool](tools/function-call.md#how-it-works).
 
 Each run works out this wiring as it starts, which nodes read each topic, the
 functions each LLM node is offered and the calls each function-call node

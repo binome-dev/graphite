@@ -5,6 +5,7 @@ from datetime import datetime
 from datetime import timezone
 
 import pytest
+from pydantic import BaseModel
 from pydantic import ValidationError
 
 from grafi.common.events.component_events import NodeInvokeEvent
@@ -314,3 +315,22 @@ def test_a_copy_of_the_default_codec_reads_grafis_events_and_its_own() -> None:
     for event in every_event():
         assert codec.decode(codec.encode(event)) == event
     assert codec._registry is not default_event_codec._registry
+
+
+class _Verdict(BaseModel):
+    ok: bool
+    reason: str
+
+
+@pytest.mark.parametrize("many", [False, True])
+def test_a_message_holding_a_model_is_stored_with_the_models_fields(many: bool):
+    """Not as ``{}``, the fields of BaseModel itself: it is read back as the
+    dict the model was."""
+    verdict = _Verdict(ok=True, reason="fine")
+    content = [verdict] if many else verdict
+    event = publication(data=[Message(role="assistant", content=content)])
+
+    [message] = default_event_codec.decode(stored(event)).data
+
+    held = {"ok": True, "reason": "fine"}
+    assert message.content == ([held] if many else held)

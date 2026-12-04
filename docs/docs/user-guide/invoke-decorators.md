@@ -43,8 +43,9 @@ decorated methods and offers them to the LLM.
   parameter's description comes from its `Args` entry.
 - Parameters without a default are required. `self`, `cls`, parameters
   starting with `_`, and parameters typed `InvokeContext` are hidden from the
-  LLM; a `FunctionCallTool` passes the last ones the request's context. `*args`
-  and `**kwargs` are rejected.
+  LLM, which cannot set them; a `FunctionCallTool` passes the last ones the
+  request's context, and itself to a first `self`, so any other hidden
+  parameter needs a default. `*args` and `**kwargs` are rejected.
 - The return annotation, unless missing or `Any`, becomes the spec's
   `output_schema`.
 

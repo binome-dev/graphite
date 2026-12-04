@@ -55,8 +55,7 @@ class MCPFunctionTool(MCPConnected, FunctionTool):
         checked now, or its first."""
         wanted = kwargs.get("function_name") or ""
 
-        async def listing(client: Any) -> Dict[str, Any]:
-            tools = await client.list_tools()
+        def fields(tools: Any) -> Dict[str, Any]:
             matching = [tool for tool in tools if not wanted or tool.name == wanted]
             if not matching:
                 raise ValueError(
@@ -66,7 +65,7 @@ class MCPFunctionTool(MCPConnected, FunctionTool):
                 )
             return {"function_name": matching[0].name}
 
-        return await cls._listed(kwargs, listing)
+        return await cls._listed(kwargs, lambda client: client.list_tools(), fields)
 
     @classmethod
     def builder(cls) -> "MCPFunctionToolBuilder":

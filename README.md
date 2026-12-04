@@ -73,7 +73,9 @@ pip install grafi
 Upgrading from 0.0.36? Follow the checklist in the
 [release notes](docs/docs/release-notes.md#upgrading-from-0036).
 
-Run a build in ReAct agent:
+Run a built-in ReAct agent, which answers with OpenAI and searches with
+Tavily: `pip install tavily-python`, and set `OPENAI_API_KEY` and
+`TAVILY_API_KEY`.
 
 ```mermaid
 graph TD;
