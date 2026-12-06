@@ -37,11 +37,19 @@ class GrafiError(Exception):
 
     def __str__(self) -> str:
         base_msg = f"[{self.severity}] {self.message}"
-        if self.invoke_context:
-            base_msg = f"{base_msg} [Invoke Context: {self.invoke_context}]"
+        if ids := self.request_ids():
+            base_msg = f"{base_msg} [Invoke Context: {ids}]"
         if self.cause:
             base_msg = f"{base_msg} [Caused by: {type(self.cause).__name__}: {str(self.cause)}]"
         return base_msg
+
+    def request_ids(self) -> Dict[str, Any]:
+        """The ids of the request it failed in, if it holds its context: not
+        the request's free-form kwargs, which an error's text and details,
+        logged and traced, should not show."""
+        if not isinstance(self.invoke_context, InvokeContext):
+            return {}
+        return self.invoke_context.model_dump(exclude={"kwargs"}, warnings=False)
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert error to dictionary for structured logging."""
@@ -51,9 +59,7 @@ class GrafiError(Exception):
             "timestamp": self.timestamp,
             "severity": self.severity,
             "cause": str(self.cause) if self.cause else None,
-            "invoke_context": (
-                self.invoke_context.model_dump() if self.invoke_context else None
-            ),
+            "invoke_context": self.request_ids() or None,
         }
 
 
