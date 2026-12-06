@@ -90,13 +90,10 @@ def _summarize(exc: BaseException) -> Dict[str, Any]:
     if isinstance(exc, GrafiError):
         details["severity"] = exc.severity
         details["timestamp"] = exc.timestamp
-        if exc.invoke_context is not None:
-            # invoke_context.kwargs is a free-form Dict[str, Any] whose values
-            # are NOT coerced by model_dump(); force them to JSON-safe primitives
-            # so the persisted failed event can always be serialized (JSONB).
-            details["invoke_context"] = to_jsonable_python(
-                exc.invoke_context.model_dump(), serialize_unknown=True
-            )
+        if ids := exc.request_ids():
+            # Its free-form kwargs, which may hold what the app would not log
+            # or trace, stay on the failed event's own invoke_context.
+            details["invoke_context"] = to_jsonable_python(ids, serialize_unknown=True)
 
     for field in _DOMAIN_FIELDS:
         value = getattr(exc, field, None)

@@ -59,6 +59,15 @@ def test_constructing_the_store_does_no_io() -> None:
     EventStorePostgres(UNREACHABLE)
 
 
+def test_a_malformed_url_is_refused_without_showing_its_password() -> None:
+    """SQLAlchemy's own error quotes what follows a raw ``@`` in a password."""
+    with pytest.raises(ValueError, match="db_url is not a database URL") as raised:
+        EventStorePostgres("postgresql://user:p@ss:w0rd!@127.0.0.1:1/db")
+
+    assert "w0rd" not in str(raised.value)
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
+
 @pytest.mark.asyncio
 async def test_the_first_use_creates_the_table_under_a_lock() -> None:
     store = EventStorePostgres(UNREACHABLE)
