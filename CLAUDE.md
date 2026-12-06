@@ -62,8 +62,10 @@ All components communicate through events stored in durable event stores (`grafi
 
 Events flow through Topics (`grafi/topics/`):
 - `InputTopic` - Entry point for workflow input
-- `OutputTopic` - Terminal point with output conditions
-- `Topic` - General-purpose with optional conditions
+- `OutputTopic` - Terminal point of a workflow
+- `Topic` - General-purpose
+
+A node routes its output: `publish_to(topic, when=predicate)`, with the predicates in `grafi/nodes/conditions.py`. Topics hold no conditions.
 
 ### Builder Pattern
 

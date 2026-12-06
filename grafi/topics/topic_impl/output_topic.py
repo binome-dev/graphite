@@ -4,7 +4,6 @@ from grafi.topics.topic_impl.topic import Topic
 from grafi.topics.topic_types import TopicType
 
 
-# OutputTopic handles sync and async publishing of messages to the agent output topic.
 class OutputTopic(Topic):
     """
     Topic for publishing final workflow execution results.
@@ -18,7 +17,7 @@ class OutputTopic(Topic):
 
     Example:
         output_topic = OutputTopic(name="agent_response")
-        await output_topic.publish(final_result)
+        node = Node.builder().publish_to(output_topic)...
     """
 
     type: TopicType = Field(default=TopicType.AGENT_OUTPUT_TOPIC_TYPE)

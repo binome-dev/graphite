@@ -1,4 +1,3 @@
-from typing import Any
 from typing import List
 from typing import Self
 
@@ -9,7 +8,6 @@ from grafi.topics.topic_impl.topic import TopicBuilder
 from grafi.topics.topic_types import TopicType
 
 
-# OutputTopic handles sync and async publishing of messages to the agent output topic.
 class InWorkflowOutputTopic(Topic):
     """
     Output topic for sending messages during an active workflow that expect responses.
@@ -48,39 +46,14 @@ class InWorkflowOutputTopic(Topic):
     @classmethod
     def builder(cls) -> "InWorkflowOutputTopicBuilder":
         """
-        Returns a builder for OutputTopic.
+        Returns a builder for InWorkflowOutputTopic.
         """
         return InWorkflowOutputTopicBuilder(cls)
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            **super().to_dict(),
-            "paired_in_workflow_input_topic_names": self.paired_in_workflow_input_topic_names,
-        }
-
-    @classmethod
-    async def from_dict(cls, data: dict[str, Any]) -> "InWorkflowOutputTopic":
-        """
-        Create a Topic instance from a dictionary representation.
-
-        Args:
-            data (dict[str, Any]): A dictionary representation of the Topic.
-
-        Returns:
-            InWorkflowOutputTopic: A Topic instance created from the dictionary.
-        """
-        return cls(
-            name=data["name"],
-            type=data["type"],
-            paired_in_workflow_input_topic_names=data.get(
-                "paired_in_workflow_input_topic_names", []
-            ),
-        )
 
 
 class InWorkflowOutputTopicBuilder(TopicBuilder[InWorkflowOutputTopic]):
     """
-    Builder for creating instances of Topic.
+    Builder for creating instances of InWorkflowOutputTopic.
     """
 
     def paired_in_workflow_input_topic_name(
